@@ -1,0 +1,31 @@
+{
+  "$schema": "https://yamcs.org/schema/parameter-table.schema.json",
+  "bufferSize": 10,
+  "parameters": [
+    "/ELFO/SC_MODE",
+    "/ELFO/FDIR_EVENT",
+    "/ELFO/CPU_LOAD",
+    "/ELFO/BATT_SOC",
+    "/ELFO/BATT_VOLT",
+    "/ELFO/BUS_VOLT",
+    "/ELFO/SA_STRINGS_OK",
+    "/ELFO/BATT_CELLS_OK",
+    "/ELFO/T_BATT",
+    "/ELFO/T_PROP",
+    "/ELFO/T_PAYLOAD",
+    "/ELFO/T_OBC",
+    "/ELFO/POINT_ERR",
+    "/ELFO/RW1_SPEED",
+    "/ELFO/RW2_SPEED",
+    "/ELFO/RW3_SPEED",
+    "/ELFO/RW4_SPEED",
+    "/ELFO/RW1_CURR",
+    "/ELFO/RW2_CURR",
+    "/ELFO/RW3_CURR",
+    "/ELFO/RW4_CURR",
+    "/ELFO/PROP_MASS",
+    "/ELFO/TANK_PRESS",
+    "/ELFO/LINK_STATUS",
+    "/ELFO/ALTITUDE"
+  ]
+}
