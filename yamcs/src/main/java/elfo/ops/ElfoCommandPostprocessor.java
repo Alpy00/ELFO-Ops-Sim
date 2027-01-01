@@ -29,12 +29,17 @@ import org.yamcs.utils.ByteArrayUtils;
  */
 public class ElfoCommandPostprocessor implements CommandPostprocessor {
 
+    private static final int TC_APID = 200; // db/elfo_db.py
+
     private CcsdsSeqCountFiller seqFiller = new CcsdsSeqCountFiller();
     private CommandHistoryPublisher commandHistory;
 
     // Called by Yamcs during initialization
     @Override
     public void init(String yamcsInstance, YConfiguration config, Link link) {
+        // The spacecraft keeps reporting the sequence count of the last telecommand it received. Start from a
+        // time-based count, so that after a server restart that old report cannot verify a new command.
+        seqFiller.setSequence(TC_APID, (int) (System.currentTimeMillis() / 1000) & 0x3FFF);
     }
 
     // Called by Yamcs during initialization

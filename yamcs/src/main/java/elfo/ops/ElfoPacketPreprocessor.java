@@ -60,7 +60,8 @@ public class ElfoPacketPreprocessor extends AbstractPacketPreprocessor {
         int apidseqcount = ByteBuffer.wrap(bytes).getInt(0);
         int apid = (apidseqcount >> 16) & 0x07FF;
         int seq = (apidseqcount) & 0x3FFF;
-        AtomicInteger ai = seqCounts.computeIfAbsent(apid, k -> new AtomicInteger());
+        // The first packet of an APID has no predecessor to compare with
+        AtomicInteger ai = seqCounts.computeIfAbsent(apid, k -> new AtomicInteger(seq - 1));
         int oldseq = ai.getAndSet(seq);
 
         if (((seq - oldseq) & 0x3FFF) != 1) {

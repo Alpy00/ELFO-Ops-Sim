@@ -25,6 +25,7 @@ D = pi / 180
 J2000 = 2451545.0
 AU = 149597870.7
 D0 = (date(2030, 1, 1) - date(2000, 1, 1)).days - 0.5      # days from J2000 to the epoch
+LIMB_MARGIN = 50.0     # km added to the lunar radius for the Earth link (terrain and antenna pattern)
 NODE_EPOCH = (125.04455 - 0.05295376 * 10957.5) * D         # Moon's node at 2030-01-01
 
 
@@ -193,7 +194,7 @@ class Orbit:
         self.earth_range = norm(to_e)
         # Earth occulted by the Moon? closest approach of the satellite->Earth line to the Moon centre
         k = -dot(x, to_e) / dot(to_e, to_e)
-        self.earth_visible = not (0 < k < 1 and norm(add(x, mul(to_e, k))) < R_MOON + 50.0)
+        self.earth_visible = not (0 < k < 1 and norm(add(x, mul(to_e, k))) < R_MOON + LIMB_MARGIN)
         self.altitude = norm(x) - R_MOON
         # osculating true anomaly
         r, v2 = norm(x), dot(self.v, self.v)
@@ -219,7 +220,7 @@ def find_events(sat, days, start_day=0.0, step=60.0):
         orb.update_geometry()
         for kind, f in (('MOON', orb.moon_shadow), ('EARTH', orb.earth_shadow)):
             if f > 0:
-                c = cur.setdefault(kind, [orb.t, 0.0, 0.0])
+                c = cur.setdefault(kind, [orb.t - step, 0.0, 0.0])
                 c[1] += step
                 c[2] = max(c[2], f)
             elif kind in cur:

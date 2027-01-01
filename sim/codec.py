@@ -5,6 +5,16 @@ from math import sqrt
 from db import elfo_db as db
 
 FMT = {'u8': 'B', 'u16': 'H', 'u32': 'I', 'i16': 'h', 'f32': 'f'}
+
+
+class TcError(ValueError):
+    """Malformed telecommand; opcode and seq are set when the packet could still be identified."""
+
+    def __init__(self, text, opcode=None, seq=None):
+        super().__init__(text)
+        self.opcode, self.seq = opcode, seq
+
+
 LIMITS = {'u8': (0, 255), 'u16': (0, 65535), 'u32': (0, 2 ** 32 - 1), 'i16': (-32768, 32767)}
 
 
@@ -66,19 +76,24 @@ def decode_tm(data):
 
 
 def decode_tc(data):
-    """Returns (opcode, {arg: raw value}, sequence count). Raises ValueError on malformed packets."""
+    """Returns (opcode, {arg: raw value}, sequence count). Raises TcError on malformed packets."""
     if len(data) < 7:
-        raise ValueError('short telecommand')
+        raise TcError('short telecommand')
     word1, word2, length = struct.unpack_from('>HHH', data, 0)
-    if (word1 >> 12) & 1 != 1:
-        raise ValueError('not a telecommand packet')
+    if word1 >> 11 != 0b00010:                                 # version 0, type TC, no secondary header
+        raise TcError('not a telecommand packet')
     apid, seq = word1 & 0x7FF, word2 & 0x3FFF
     if apid != db.TC_APID:
-        raise ValueError(f'unexpected APID {apid}')
+        raise TcError(f'unexpected APID {apid}')
     opcode = data[6]
+    if length != len(data) - 7:
+        raise TcError(f'packet length field {length}, expected {len(data) - 7}', opcode, seq)
     cmd = next((c for c in db.COMMANDS if c['opcode'] == opcode), None)
     args, off = {}, 7
     if cmd:
+        size = sum(struct.calcsize('>' + FMT[a['enc']]) for a in cmd['args'])
+        if len(data) != 7 + size:
+            raise TcError(f'{cmd["name"]}: {len(data) - 7} argument bytes, expected {size}', opcode, seq)
         for a in cmd['args']:
             f = '>' + FMT[a['enc']]
             (args[a['name']],) = struct.unpack_from(f, data, off)

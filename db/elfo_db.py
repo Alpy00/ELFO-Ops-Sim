@@ -12,10 +12,10 @@ This mirrors how an operational spacecraft database (an SCOS-2000 MIB or a DABYS
 one reference that the control system, the simulator and the procedures all depend on.
 
 Numbers come from the UZM 508E Baseline Freeze v1.0 budgets (ELFO_Final_Analiz/budgets.py):
-700 W EOL array, 3.2 kWh battery, 500/550/300/150 W power modes, 680 m/s delta-v design value.
+700 W EOL array, 3.2 kWh battery (80 % at end of life), 500/550/300/150 W power modes, 680 m/s delta-v design value.
 """
 
-DB_VERSION = '1.0.0'
+DB_VERSION = '1.1.0'
 SPACE_SYSTEM = 'ELFO'
 
 # ----------------------------------------------------------------------------------------------
@@ -37,6 +37,11 @@ ENUMS = {
     'ZONE': {0: 'BATTERY', 1: 'PROP', 2: 'PAYLOAD'},
     'ENABLE': {0: 'DISABLE', 1: 'ENABLE'},
 }
+
+# Healthy reaction wheel motor current, A = RW_IDLE_CURR + RW_SPEED_CURR * |rpm|. The simulator flies it and
+# CRP-005 subtracts the speed term, so a fast wheel is not taken for one with bearing friction.
+RW_IDLE_CURR = 0.10
+RW_SPEED_CURR = 5e-5
 
 # ----------------------------------------------------------------------------------------------
 # Telemetry parameters
@@ -72,12 +77,12 @@ PACKETS = [
     ]),
     P(name='HK_EPS', apid=101, desc='Electrical power: solar array, battery, bus', params=[
         P(name='OBT', enc='u32', eng='int', unit='s', desc='On-board time'),
-        P(name='SA_POWER', enc='f32', eng='float', unit='W', desc='Solar array output power'),
+        P(name='SA_POWER', enc='f32', eng='float', unit='W', desc='Solar array power available (before the shunt regulator)'),
         P(name='LOAD_POWER', enc='f32', eng='float', unit='W', desc='Total spacecraft load'),
         P(name='BATT_SOC', enc='f32', eng='float', unit='%', desc='Battery state of charge',
-          warn=(35, 101), crit=(20, 101), proc='CRP-003'),
+          warn=(35, 101), crit=(20, 101), proc='CRP-003', proc_side='low'),
         P(name='BATT_VOLT', enc='u16', eng='float', unit='V', cal=[0.0, 0.001], desc='Battery voltage (8S Li-ion)',
-          warn=(27.0, 33.4), crit=(25.6, 33.8), proc='CRP-003'),
+          warn=(27.0, 33.4), crit=(25.6, 33.8), proc='CRP-003', proc_side='low'),
         P(name='BATT_CURR', enc='i16', eng='float', unit='A', cal=[0.0, 0.01],
           desc='Battery current, positive = charging'),
         P(name='BUS_VOLT', enc='u16', eng='float', unit='V', cal=[0.0, 0.001], desc='Regulated 28 V bus',
@@ -97,7 +102,7 @@ PACKETS = [
         P(name='T_PROP', enc='u16', eng='float', unit='degC', cal=[-60.0, 0.03, 1.0e-7],
           desc='Propellant tank temperature', warn=(5, 40), crit=(-5, 50)),
         P(name='T_PAYLOAD', enc='u16', eng='float', unit='degC', cal=[-60.0, 0.03, 1.0e-7],
-          desc='Payload amplifier baseplate temperature', warn=(-10, 45), crit=(-20, 55), proc='CRP-004',
+          desc='Payload amplifier baseplate temperature', warn=(-20, 45), crit=(-30, 55), proc='CRP-004',
           proc_side='high'),
         P(name='T_OBC', enc='u16', eng='float', unit='degC', cal=[-60.0, 0.03, 1.0e-7],
           desc='OBC temperature', warn=(0, 45), crit=(-10, 55)),
@@ -145,12 +150,12 @@ PACKETS = [
         P(name='OBT', enc='u32', eng='int', unit='s', desc='On-board time'),
         P(name='KA_EARTH_STATE', enc='u8', eng='enum:ON_OFF', desc='Ka-band Earth trunk link transmitter'),
         P(name='KA_USER_STATE', enc='u8', eng='enum:ON_OFF', desc='K/Ka-band user (surface) link'),
-        P(name='S_BAND_PWR', enc='f32', eng='float', unit='W', desc='S-band RF power per channel'),
+        P(name='S_BAND_PWR', enc='f32', eng='float', unit='W', desc='S-band RF power per channel, as transmitted (at most 7 W in reduced service)'),
         P(name='POLE_ELEV', enc='f32', eng='float', unit='deg', desc='Elevation of this satellite seen from the south pole'),
-        P(name='EARTH_VISIBLE', enc='u8', eng='enum:YES_NO', desc='Earth not occulted by the Moon'),
+        P(name='EARTH_VISIBLE', enc='u8', eng='enum:YES_NO', desc='Earth not occulted by the Moon (real-time telemetry stops while it is)'),
         P(name='USER_RANGE', enc='f32', eng='float', unit='km', desc='Range to the south-pole user'),
         P(name='EARTH_RANGE', enc='f32', eng='float', unit='km', desc='Range to Earth'),
-        P(name='MARGIN_HAB_KA', enc='f32', eng='float', unit='dB', desc='Habitat -> relay Ka 60 Mbps, margin above 3 dB'),
+        P(name='MARGIN_HAB_KA', enc='f32', eng='float', unit='dB', desc='Habitat -> relay Ka 60 Mbps, margin above 3 dB (NaN when the Ka user link is off or no user is in view)'),
         P(name='MARGIN_EARTH_KA', enc='f32', eng='float', unit='dB', desc='Relay -> Earth Ka 60 Mbps, margin above 3 dB (NaN when the trunk is off or Earth is occulted)'),
         P(name='MARGIN_S_FWD', enc='f32', eng='float', unit='dB', desc='Relay -> rover S 36 kbps, margin above 3 dB'),
         P(name='RETURN_RATE', enc='f32', eng='float', unit='Mbps', desc='Surface -> relay return rate'),

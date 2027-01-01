@@ -10,11 +10,12 @@ Two layers on top of the limit alarms that Yamcs raises from the mission databas
      R4 LIMIT_PREDICTION  linear trend reaches a warning limit within 6 h             -> per-parameter procedure
 
 In automatic mode the monitor also runs the recommended procedure (one at a time, each procedure at
-most once per 3 h of mission time). The campaign runner uses this to measure detection and recovery.
+most once per 3 h of mission time for the same trigger). A response that is due while another procedure
+runs waits for its turn and is dropped if its cause has gone by then. The campaign runner uses this to measure detection and recovery.
 """
 import collections
 import csv
-from math import log
+from math import exp, log
 import os
 import sys
 import threading
@@ -27,6 +28,7 @@ from ops.fop import ProcedureRunner           # noqa: E402
 
 ITEMS = {p['name']: p for _, p in db.all_parameters()}
 WATCH = ['OBT', 'SC_MODE', 'FDIR_EVENT', 'SA_POWER', 'LOAD_POWER', 'BATT_SOC', 'MOON_SHADOW', 'EARTH_SHADOW',
+         'PAYLOAD_SERVICE',
          'T_BATT', 'HTR_BATT_STATE', 'HTR_BATT_LINE', 'T_PAYLOAD', 'POINT_ERR', 'RW_ENABLED',
          'RW1_SPEED', 'RW2_SPEED', 'RW3_SPEED', 'RW4_SPEED', 'RW1_CURR', 'RW2_CURR', 'RW3_CURR', 'RW4_CURR']
 # Parameters with a predictive check and the limit side that matters. Battery temperature is left to
@@ -34,6 +36,9 @@ WATCH = ['OBT', 'SC_MODE', 'FDIR_EVENT', 'SA_POWER', 'LOAD_POWER', 'BATT_SOC', '
 PREDICT = {'BATT_SOC': 'low', 'T_PAYLOAD': 'high', 'POINT_ERR': 'high',
            'RW1_SPEED': 'both', 'RW2_SPEED': 'both', 'RW3_SPEED': 'both', 'RW4_SPEED': 'both'}
 EPOCH = datetime(2030, 1, 1)
+SAMPLE_S = 20           # shortest spacing of stored samples: the trend windows need the same memory at any speed
+HORIZON_H = 6           # prediction horizon of rule R4
+RANK = {'critical': 0, 'warning': 1, 'advisory': 2}
 
 
 def mtime(obt):
@@ -53,16 +58,22 @@ def slope(samples, min_span_s=1800):
 
 
 class Monitor:
-    def __init__(self, backend, auto=False, log=print, csv_path=None, auto_gate=None):
+    def __init__(self, backend, auto=False, log=print, csv_path=None, auto_gate=None, stall_s=ProcedureRunner.STALL_S):
         self.b = backend
         self.auto = auto
         self.auto_gate = auto_gate             # optional expression that must be true before responding
         self.log = log
+        self.stall_s = stall_s
         self.events = []                       # (obt, kind, name, severity, detail, procedure)
-        self.hist = collections.defaultdict(lambda: collections.deque(maxlen=400))
+        self.hist = collections.defaultdict(lambda: collections.deque(maxlen=800))
         self.rule_since = {}
         self.fired = {}                        # rule/alarm key -> obt of last firing
         self.proc_last = {}                    # procedure -> obt of last run
+        self.last_obt = None
+        self.service = (None, -1e12)           # relay service level and the time it last changed
+        self.active = {}                       # alarm name -> procedure, while out of limits
+        self.pending = {}                      # (procedure, trigger) -> severity, waiting for the running procedure
+        self.released = 0.0                    # wall-clock end of the last procedure
         self.busy = threading.Lock()
         self.proc_results = []                 # (obt_start, obt_end, proc, ok, trigger)
         self.alive = True
@@ -86,13 +97,14 @@ class Monitor:
             self.csv.writerow([datetime.now().isoformat(timespec='seconds'), mtime(obt), kind, name, severity, detail, proc or ''])
             self.csv_file.flush()
         if proc and self.auto and severity != 'normal':
-            self.respond(proc, f'{kind} {name}')
+            self.respond(proc, f'{kind} {name}', severity)
 
     def on_alarm(self, name, severity, value, process_ok):
         item = ITEMS.get(name)
         if item is None:
             return
         if process_ok or severity == 'normal':
+            self.active.pop(name, None)
             self.emit('ALARM', name, 'normal', f'back in limits ({_fmt(value)})', None)
             return
         sev = 'critical' if severity in ('critical', 'severe', 'distress') else 'warning'
@@ -101,11 +113,36 @@ class Monitor:
         if proc and item.get('proc_side') and lim and isinstance(value, (int, float)):
             side = 'high' if value > lim[1] else 'low'
             proc = proc if side == item['proc_side'] else None
+        self.active[name] = proc
         self.emit('ALARM', name, sev, f'value {_fmt(value)}' + (f' outside {lim}' if lim else ''), proc)
 
     # ------------------------------------------------------------------ automatic response
-    def respond(self, proc, trigger):
+    def sync(self, obt):
+        """A simulator reset to an earlier day makes everything remembered from the old run meaningless."""
+        if self.last_obt is not None and obt < self.last_obt - 1800:      # (threads may read times a few samples apart)
+            self.service = (None, -1e12)
+            self.log(f'on-board time went back to {mtime(obt)}: trend history and response timers cleared')
+            for memory in (self.hist, self.rule_since, self.fired, self.proc_last, self.pending):
+                memory.clear()
+        self.last_obt = obt
+
+    def still_due(self, proc, trigger):
+        kind, name = trigger.split(' ', 1)
+        return self.active.get(name) == proc if kind == 'ALARM' else name in self.rule_since
+
+    def dispatch(self):
+        """Start the most severe waiting response once the running procedure has ended and its telemetry settled."""
+        if not self.auto or self.busy.locked() or time.monotonic() - self.released < 5:
+            return
+        for (proc, trigger), severity in sorted(self.pending.items(), key=lambda kv: RANK.get(kv[1], 3)):
+            self.pending.pop((proc, trigger), None)
+            if self.still_due(proc, trigger):
+                self.respond(proc, trigger, severity)
+                return
+
+    def respond(self, proc, trigger, severity='warning'):
         obt = self.b.mission_time() or 0
+        self.sync(obt)
         if self.auto_gate:
             from ops.fop import evaluate, mnemonics
             if not evaluate(self.auto_gate, self.b.values(mnemonics(self.auto_gate))):
@@ -114,15 +151,17 @@ class Monitor:
         if obt - self.proc_last.get(key, -1e12) < 3 * 3600:
             return
         if not self.busy.acquire(blocking=False):
+            self.pending[key] = severity
             return
         self.proc_last[key] = obt
 
         def work():
             try:
                 self.log(f'{time.strftime("%H:%M:%S")} [{mtime(obt)}] AUTO      starting {proc} (trigger: {trigger})')
-                ok = ProcedureRunner(self.b, log=lambda line: self.log('          ' + line)).run(proc)
+                ok = ProcedureRunner(self.b, log=lambda line: self.log('          ' + line), stall_s=self.stall_s).run(proc)
                 self.proc_results.append((obt, self.b.mission_time(), proc, ok, trigger))
             finally:
+                self.released = time.monotonic()
                 self.busy.release()
         threading.Thread(target=work, daemon=True).start()
 
@@ -141,11 +180,15 @@ class Monitor:
         obt = v['OBT']
         if obt is None:
             return
+        self.sync(obt)
+        self.dispatch()
         for k in WATCH[1:]:
             if isinstance(v[k], (int, float)) and not isinstance(v[k], bool):
                 h = self.hist[k]
-                if not h or obt > h[-1][0]:
+                if not h or obt >= h[-1][0] + SAMPLE_S:
                     h.append((obt, float(v[k])))
+        if v['PAYLOAD_SERVICE'] != self.service[0]:
+            self.service = (v['PAYLOAD_SERVICE'], obt if self.service[0] is not None else -1e12)
         sunlit = v['MOON_SHADOW'] == 0 and v['EARTH_SHADOW'] == 0
         if v['SA_POWER'] is not None and v['LOAD_POWER'] is not None:
             deficit = v['LOAD_POWER'] - v['SA_POWER']
@@ -169,11 +212,12 @@ class Monitor:
             val = v.get(name)
             hours, limit, rate = None, None, None
             if val is not None and 'warn' in item and item['warn'][0] <= val <= item['warn'][1]:
-                quiet = name != 'BATT_SOC' or (max((x for _, x in recent('MOON_SHADOW', 3600)), default=1) == 0 and
-                                               max((x for _, x in recent('EARTH_SHADOW', 3600)), default=1) == 0)
+                # Charging and heating up again after a shadow or a service change is not a trend: both
+                # windows must lie in steady conditions.
+                quiet = name not in ('BATT_SOC', 'T_PAYLOAD') or (lit_1h and obt - self.service[1] >= 3600)
                 if quiet and not (name.startswith('RW') and abs(val) < 2500):
                     hours, limit, rate = self.predict(name, val, side, item['warn'], obt)
-            self.rule(f'PREDICT_{name}', hours is not None and 0 < hours < 6, 600, obt, 'advisory',
+            self.rule(f'PREDICT_{name}', hours is not None and 0 < hours < HORIZON_H, 600, obt, 'advisory',
                       f'{_fmt(val)} trending {rate or 0:+.3g}/h, reaches warning limit {limit} in {hours or 0:.1f} h',
                       item.get('proc'))
 
@@ -182,7 +226,9 @@ class Monitor:
 
         Both windows must trend the same way (a step change such as a mode switch is not a trend).
         If the trend is slowing down (same sign, smaller magnitude) the parameter is treated as a
-        first-order response: tau = 0.5 h / ln(s1/s2), equilibrium = value + s2 * tau. A thermal node
+        first-order response. The two slopes belong to the middle of their windows, 0.5 h apart and the
+        later one 0.25 h ago, so tau = 0.5 h / ln(s1/s2), slope now = s2 * exp(-0.25 h / tau) and
+        equilibrium = value + slope now * tau. A thermal node
         settling after a mode change then gives no false alarm, while a node heading for a new
         equilibrium beyond the limit is still caught."""
         h = self.hist[name]
@@ -194,12 +240,14 @@ class Monitor:
         limit = hi if s2 > 0 else lo
         if side != 'both' and side != ('high' if s2 > 0 else 'low'):
             return None, None, None
-        if s1 * s2 > 0 and abs(s2) < 0.9 * abs(s1):                    # decelerating: first-order model
+        if abs(limit - val) >= HORIZON_H * abs(s2):                     # too far away even on a straight line
+            return None, limit, s2
+        if abs(s2) < 0.9 * abs(s1):                                    # decelerating: first-order model
             tau = 0.5 / log(s1 / s2)
-            eq = val + s2 * tau
-            if (limit - val) / (eq - val) >= 1:                            # settles before the limit
+            rest = s2 * exp(-0.25 / tau) * tau                         # change still to come
+            if (limit - val) / rest >= 1:                              # settles before the limit
                 return None, limit, s2
-            return -tau * log(1 - (limit - val) / (eq - val)), limit, s2
+            return -tau * log(1 - (limit - val) / rest), limit, s2
         return (limit - val) / s2, limit, s2
 
     # ------------------------------------------------------------------ main loop
@@ -221,6 +269,7 @@ class Monitor:
         self.auto = False
         self.b.unsubscribe(self.sub)
         if self.csv:
+            self.csv = None
             self.csv_file.close()
 
 

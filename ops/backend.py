@@ -43,12 +43,21 @@ def limit_level(item, value):
 MONITORED = [n for n, p in ITEMS.items() if p.get('alarm') or 'warn' in p or 'crit' in p]
 
 
+RANK = {None: 0, 'warning': 1, 'critical': 2}
+DEADBAND = 0.02         # fraction of the in-limit range a value must re-enter before its alarm clears
+
+
 class LevelTracker:
-    """Turns per-sample monitoring levels into alarm transitions, with the database's minViolations filter.
+    """Turns per-sample monitoring levels into alarm transitions.
+
+    An alarm is raised after the database's minViolations consecutive samples. It clears (or drops from
+    critical to warning) after as many better samples, and an analogue value must also be back inside the
+    limit by a small deadband, so a noisy value near its limit does not toggle the alarm.
     The callback gets (name, 'warning' | 'critical' | 'normal', value, back_in_limits)."""
 
     def __init__(self):
         self.levels, self.violations, self.callbacks = {}, {}, []
+        self.better, self.side = {}, {}
         self.lock = threading.Lock()
 
     def update(self, samples):
@@ -56,16 +65,29 @@ class LevelTracker:
         events = []
         with self.lock:
             for k, lvl, v in samples:
+                need, now = ITEMS[k].get('min_violations', 1), self.levels.get(k)
                 n = self.violations[k] = self.violations.get(k, 0) + 1 if lvl else 0
-                if lvl and n < ITEMS[k].get('min_violations', 1):
-                    continue                             # filter noise, as Yamcs minViolations
-                if lvl != self.levels.get(k):
-                    events.append((k, lvl or 'normal', v, lvl is None))
-                    self.levels[k] = lvl
+                m = self.better[k] = self.better.get(k, 0) + 1 \
+                    if RANK[lvl] < RANK[now] and self.settled(k, now, v) else 0
+                if lvl == now or (n if RANK[lvl] > RANK[now] else m) < need:
+                    continue                             # no change, or not confirmed yet
+                events.append((k, lvl or 'normal', v, lvl is None))
+                self.levels[k], self.better[k] = lvl, 0
+                limits = ITEMS[k].get('crit' if lvl == 'critical' else 'warn')
+                if lvl and limits:
+                    self.side[k] = 'low' if v < limits[0] else 'high'
             callbacks = list(self.callbacks)
         for e in events:
             for cb in callbacks:
                 cb(*e)
+
+    def settled(self, k, level, v):
+        item = ITEMS[k]
+        limits = item.get('crit' if level == 'critical' else 'warn')
+        if item['eng'] != 'float' or not limits or not isinstance(v, (int, float)) or math.isnan(v):
+            return True
+        band = DEADBAND * (limits[1] - limits[0])
+        return v >= limits[0] + band if self.side.get(k) == 'low' else v <= limits[1] - band
 
 
 class YamcsBackend:
@@ -158,7 +180,7 @@ class DirectBackend:
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.latest = {}
         self.tracker = LevelTracker()
-        self.seq = 0
+        self.seq = int(time.time())                # a new ground session does not repeat the counts of the last one
         self.lock = threading.Lock()
         self.cmd_lock = threading.Lock()
         self.alive = True
@@ -198,6 +220,8 @@ class DirectBackend:
 
     def _command(self, name, args, timeout):
         self.seq = (self.seq + 1) & 0x3FFF
+        if self.seq == self.values(['LAST_TC_SEQ'])['LAST_TC_SEQ']:
+            self.seq = (self.seq + 1) & 0x3FFF       # the old acknowledgement must not verify the new command
         seq = self.seq
         self.tx.sendto(self.encode_tc(name, args or {}, seq), self.tc_addr)
         end = time.monotonic() + timeout

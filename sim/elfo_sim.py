@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from db import elfo_db as db                       # noqa: E402
 from sim.physics import Orbit                       # noqa: E402
 from sim.spacecraft import Spacecraft, MODES        # noqa: E402
-from sim.codec import TmEncoder, decode_tc          # noqa: E402
+from sim.codec import TcError, TmEncoder, decode_tc # noqa: E402
 
 EPOCH = datetime(2030, 1, 1)
 STATUS = db.ENUMS['TC_STATUS']
@@ -60,13 +60,13 @@ class Simulator:
 
     def start(self, start_day, **over):
         o, s = db.ORBIT, db.SATELLITES[self.sat]
-        self.orb = None
+        sc = Spacecraft(self.sat, seed=self.a.seed)
+        sc.reset(**over)                                     # refuses unknown states before anything changes
         print(f'[{self.sat}] building orbit, start day {start_day} ({ts(start_day * 86400)}) ...', flush=True)
         self.orb = Orbit(o['a'] + s['da'], o['e'], o['i'], s['raan'], s['M'], t0=0.0,
                          t_start=start_day * 86400.0, step=self.a.step,
                          log=lambda m: print(f'[{self.sat}] {m}', flush=True))
-        self.sc = Spacecraft(self.sat, seed=self.a.seed)
-        self.sc.reset(**over)
+        self.sc = sc
         self.prev = self.snapshot()
 
     def snapshot(self):
@@ -134,7 +134,8 @@ class Simulator:
             return
         try:
             opcode, args, seq = decode_tc(data)
-        except ValueError as e:
+        except TcError as e:
+            self.sc.reject_malformed(e.opcode, e.seq)
             self.log(f'TC rejected at decoding: {e}')
             return
         cmd = next((c for c in db.COMMANDS if c['opcode'] == opcode), None)

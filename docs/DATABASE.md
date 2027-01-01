@@ -1,4 +1,4 @@
-# ELFO operational database 1.0.0
+# ELFO operational database 1.1.0
 
 Generated from `db/elfo_db.py`, the single source of the Yamcs XTCE database, the simulator codec and this document. W = warning (in-limit range), C = critical (in-limit range).
 
@@ -30,10 +30,10 @@ Generated from `db/elfo_db.py`, the single source of the Yamcs XTCE database, th
 | FDIR_SAFE_CNT | HK_SYSTEM | u8 | int |  |  |  |  | Number of autonomous safe-mode entries |
 | CPU_LOAD | HK_SYSTEM | u8 | int | % |  | W 0 .. 80<br>C 0 .. 95 |  | OBC processor load |
 | TM_PKT_CNT | HK_SYSTEM | u32 | int |  |  |  |  | Telemetry packets generated |
-| SA_POWER | HK_EPS | f32 | float | W |  |  |  | Solar array output power |
+| SA_POWER | HK_EPS | f32 | float | W |  |  |  | Solar array power available (before the shunt regulator) |
 | LOAD_POWER | HK_EPS | f32 | float | W |  |  |  | Total spacecraft load |
-| BATT_SOC | HK_EPS | f32 | float | % |  | W 35 .. 101<br>C 20 .. 101 | CRP-003 | Battery state of charge |
-| BATT_VOLT | HK_EPS | u16 | float | V | 0.001·x^1 | W 27.0 .. 33.4<br>C 25.6 .. 33.8 | CRP-003 | Battery voltage (8S Li-ion) |
+| BATT_SOC | HK_EPS | f32 | float | % |  | W 35 .. 101<br>C 20 .. 101 | CRP-003 (low) | Battery state of charge |
+| BATT_VOLT | HK_EPS | u16 | float | V | 0.001·x^1 | W 27.0 .. 33.4<br>C 25.6 .. 33.8 | CRP-003 (low) | Battery voltage (8S Li-ion) |
 | BATT_CURR | HK_EPS | i16 | float | A | 0.01·x^1 |  |  | Battery current, positive = charging |
 | BUS_VOLT | HK_EPS | u16 | float | V | 0.001·x^1 | W 27.5 .. 28.5<br>C 26.5 .. 29.0 |  | Regulated 28 V bus |
 | SA_STRINGS_OK | HK_EPS | u8 | int |  |  | W 10 .. 10<br>C 8 .. 10 | CRP-003 | Healthy solar array strings (of 10) |
@@ -42,7 +42,7 @@ Generated from `db/elfo_db.py`, the single source of the Yamcs XTCE database, th
 | EARTH_SHADOW | HK_EPS | f32 | float |  |  |  |  | Fraction of the Sun hidden by the Earth (0-1) |
 | T_BATT | HK_THERMAL | u16 | float | degC | -60 + 0.03·x^1 + 1e-07·x^2 | W 5 .. 30<br>C 0 .. 40 | CRP-002 (low) | Battery temperature (thermistor, 2nd-order calibration) |
 | T_PROP | HK_THERMAL | u16 | float | degC | -60 + 0.03·x^1 + 1e-07·x^2 | W 5 .. 40<br>C -5 .. 50 |  | Propellant tank temperature |
-| T_PAYLOAD | HK_THERMAL | u16 | float | degC | -60 + 0.03·x^1 + 1e-07·x^2 | W -10 .. 45<br>C -20 .. 55 | CRP-004 (high) | Payload amplifier baseplate temperature |
+| T_PAYLOAD | HK_THERMAL | u16 | float | degC | -60 + 0.03·x^1 + 1e-07·x^2 | W -20 .. 45<br>C -30 .. 55 | CRP-004 (high) | Payload amplifier baseplate temperature |
 | T_OBC | HK_THERMAL | u16 | float | degC | -60 + 0.03·x^1 + 1e-07·x^2 | W 0 .. 45<br>C -10 .. 55 |  | OBC temperature |
 | HTR_BATT_STATE | HK_THERMAL | u8 | enum ON_OFF |  |  |  |  | Battery heater output |
 | HTR_BATT_MODE | HK_THERMAL | u8 | enum HTR_MODE |  |  |  |  | Battery heater control mode |
@@ -71,12 +71,12 @@ Generated from `db/elfo_db.py`, the single source of the Yamcs XTCE database, th
 | TANK_PRESS | HK_AOCS | f32 | float | bar |  | W 16 .. 20<br>C 14 .. 22 |  | Propellant tank pressure |
 | KA_EARTH_STATE | HK_PAYLOAD | u8 | enum ON_OFF |  |  |  |  | Ka-band Earth trunk link transmitter |
 | KA_USER_STATE | HK_PAYLOAD | u8 | enum ON_OFF |  |  |  |  | K/Ka-band user (surface) link |
-| S_BAND_PWR | HK_PAYLOAD | f32 | float | W |  |  |  | S-band RF power per channel |
+| S_BAND_PWR | HK_PAYLOAD | f32 | float | W |  |  |  | S-band RF power per channel, as transmitted (at most 7 W in reduced service) |
 | POLE_ELEV | HK_PAYLOAD | f32 | float | deg |  |  |  | Elevation of this satellite seen from the south pole |
-| EARTH_VISIBLE | HK_PAYLOAD | u8 | enum YES_NO |  |  |  |  | Earth not occulted by the Moon |
+| EARTH_VISIBLE | HK_PAYLOAD | u8 | enum YES_NO |  |  |  |  | Earth not occulted by the Moon (real-time telemetry stops while it is) |
 | USER_RANGE | HK_PAYLOAD | f32 | float | km |  |  |  | Range to the south-pole user |
 | EARTH_RANGE | HK_PAYLOAD | f32 | float | km |  |  |  | Range to Earth |
-| MARGIN_HAB_KA | HK_PAYLOAD | f32 | float | dB |  |  |  | Habitat -> relay Ka 60 Mbps, margin above 3 dB |
+| MARGIN_HAB_KA | HK_PAYLOAD | f32 | float | dB |  |  |  | Habitat -> relay Ka 60 Mbps, margin above 3 dB (NaN when the Ka user link is off or no user is in view) |
 | MARGIN_EARTH_KA | HK_PAYLOAD | f32 | float | dB |  |  |  | Relay -> Earth Ka 60 Mbps, margin above 3 dB (NaN when the trunk is off or Earth is occulted) |
 | MARGIN_S_FWD | HK_PAYLOAD | f32 | float | dB |  |  |  | Relay -> rover S 36 kbps, margin above 3 dB |
 | RETURN_RATE | HK_PAYLOAD | f32 | float | Mbps |  |  |  | Surface -> relay return rate |
